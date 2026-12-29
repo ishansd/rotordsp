@@ -11,6 +11,7 @@ from scipy.fft import rfft, rfftfreq
 from scipy.signal import hilbert
 
 from rotordsp.types import EnvelopeSpectrum
+from rotordsp.whitening import _next_5smooth
 
 __all__ = ["squared_envelope_spectrum"]
 
@@ -34,15 +35,16 @@ def _rfft_amplitude_spectrum(
         raise ValueError(f"max_axis must be finite and > 0 when set, got {max_axis!r}.")
 
     n = arr.size
+    n_fft = _next_5smooth(n)
     centered = arr - float(np.mean(arr))
     win = np.hanning(n)
     win_sum = float(np.sum(win))
-    spec = np.abs(rfft(centered * win)) * (2.0 / (win_sum + 1e-30))
+    spec = np.abs(rfft(centered * win, n=n_fft)) * (2.0 / (win_sum + 1e-30))
     spec[0] *= 0.5
-    if n % 2 == 0:
+    if n_fft % 2 == 0:
         spec[-1] *= 0.5
 
-    axis = np.asarray(rfftfreq(n, d=1.0 / fs_or_spr), dtype=np.float64)
+    axis = np.asarray(rfftfreq(n_fft, d=1.0 / fs_or_spr), dtype=np.float64)
     if max_axis is not None:
         mask = axis <= max_axis
         axis = axis[mask]

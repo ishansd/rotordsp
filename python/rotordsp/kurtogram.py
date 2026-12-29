@@ -111,6 +111,7 @@ def extract_kurtogram_band(
     center_freq: float,
     bandwidth: float,
     filter_order: int = 128,
+    backend: Backend = "auto",
 ) -> NDArray[np.complex128]:
     """Extract the full-rate zero-phase complex bandpass analytic signal for a Kurtogram band.
 
@@ -144,6 +145,17 @@ def extract_kurtogram_band(
         raise ValueError(f"bandwidth must be finite and > 0, got {bandwidth!r}.")
     if isinstance(filter_order, bool) or not isinstance(filter_order, int) or filter_order < 4:
         raise ValueError(f"filter_order must be an integer >= 4, got {filter_order!r}.")
+
+    resolved = resolve_backend(backend, function_name="extract_kurtogram_band")
+    if resolved == "rust":
+        rs_mod = get_rust_module()
+        assert rs_mod is not None
+        return np.ascontiguousarray(
+            rs_mod.extract_kurtogram_band(
+                arr, float(fs), float(center_freq), float(bandwidth), int(filter_order)
+            ),
+            dtype=np.complex128,
+        )
 
     n = arr.size
     x = arr - float(np.mean(arr))
@@ -235,7 +247,11 @@ def fast_kurtogram(
             node_analytic_rs,
         ) = rs_mod.fast_kurtogram(arr, float(fs), int(max_level), int(filter_length))
         filtered_full = extract_kurtogram_band(
-            arr, fs=float(fs), center_freq=float(best_cf_rs), bandwidth=float(best_bw_rs)
+            arr,
+            fs=float(fs),
+            center_freq=float(best_cf_rs),
+            bandwidth=float(best_bw_rs),
+            backend="rust",
         )
         return KurtogramResult(
             kurtosis_map=np.ascontiguousarray(kmap_rs, dtype=np.float64),
@@ -352,7 +368,9 @@ def fast_kurtogram(
     if not math.isfinite(best_k):
         best_k = 0.0
 
-    filtered_full = extract_kurtogram_band(arr, fs=fs, center_freq=best_cf, bandwidth=best_bw)
+    filtered_full = extract_kurtogram_band(
+        arr, fs=fs, center_freq=best_cf, bandwidth=best_bw, backend="python"
+    )
 
     return KurtogramResult(
         kurtosis_map=kmap,

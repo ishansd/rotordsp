@@ -96,9 +96,6 @@ def computed_order_tracking(
         )
 
     theta = speed.theta_rad
-    if np.any(np.diff(theta) < -1e-9):
-        raise ValueError("speed.theta_rad must be monotonically non-decreasing.")
-
     theta_span = float(theta[-1] - theta[0])
     if theta_span <= 0.0:
         raise ValueError("speed.theta_rad spans zero revolutions; cannot perform COT.")

@@ -5,6 +5,12 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cot;
+pub mod kurtogram;
+pub mod viterbi;
+pub mod vold_kalman;
+pub mod whitening;
+
 /// Library version string matching the Cargo package version.
 #[must_use]
 pub const fn core_version() -> &'static str {

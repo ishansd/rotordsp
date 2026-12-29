@@ -55,12 +55,41 @@ def _local_median_floor(
     return float(np.median(np.concatenate((left, right))))
 
 
+def _precompute_local_median_floors(
+    amp: NDArray[np.float64],
+    w_bg: int,
+    w_guard: int,
+) -> NDArray[np.float64]:
+    """Vectorized local median noise floor excluding +/- ``w_guard`` around each bin."""
+    n = amp.size
+    floors = np.empty(n, dtype=np.float64)
+    # Interior region where full symmetric window [i-w_bg, i-w_guard) U (i+w_guard, i+w_bg] fits
+    start_vec = max(2 + w_bg, w_bg)
+    stop_vec = n - w_bg
+    if stop_vec > start_vec:
+        win_len = 2 * w_bg + 1
+        views = np.lib.stride_tricks.sliding_window_view(amp, win_len)
+        # Window centered at index i starts at i - w_bg
+        interior = views[start_vec - w_bg : stop_vec - w_bg]
+        left_part = interior[:, : w_bg - w_guard]
+        right_part = interior[:, w_bg + w_guard + 1 :]
+        ring = np.concatenate((left_part, right_part), axis=1)
+        floors[start_vec:stop_vec] = np.median(ring, axis=1)
+        for i in range(start_vec):
+            floors[i] = _local_median_floor(amp, i, w_bg, w_guard)
+        for i in range(stop_vec, n):
+            floors[i] = _local_median_floor(amp, i, w_bg, w_guard)
+    else:
+        for i in range(n):
+            floors[i] = _local_median_floor(amp, i, w_bg, w_guard)
+    return floors
+
+
 def _bin_snr_db(
     axis: NDArray[np.float64],
     amp: NDArray[np.float64],
+    floors: NDArray[np.float64],
     target_order: float,
-    w_bg: int,
-    w_guard: int,
     *,
     tol_bins: int = 1,
 ) -> tuple[float, float]:
@@ -76,13 +105,14 @@ def _bin_snr_db(
     rel_idx = int(np.argmax(window))
     peak_idx = lo + rel_idx
     peak_val = float(amp[peak_idx])
-    floor = _local_median_floor(amp, peak_idx, w_bg, w_guard)
+    floor = float(floors[peak_idx])
     snr_db = 20.0 * math.log10((peak_val + 1e-30) / (floor + 1e-30))
     return (snr_db, float(axis[peak_idx]))
 
 
 def _score_fault_comb(
     spectrum: EnvelopeSpectrum,
+    floors: NDArray[np.float64],
     fault_type: FaultMode,
     target_order: float,
     *,
@@ -94,8 +124,6 @@ def _score_fault_comb(
     axis = spectrum.axis
     amp = spectrum.amplitude
     d_ord = float(axis[1] - axis[0])
-    w_bg = max(8, round(0.8 / d_ord))
-    w_guard = max(2, round(0.08 / d_ord))
 
     f_lo = target_order * (1.0 - slip_tolerance)
     f_hi = target_order * (1.0 + slip_tolerance)
@@ -126,7 +154,7 @@ def _score_fault_comb(
             if target_h >= float(axis[-1]) - 0.5 * d_ord:
                 break
             tol = 0 if h == 1 else 1
-            snr_h, _ = _bin_snr_db(axis, amp, target_h, w_bg, w_guard, tol_bins=tol)
+            snr_h, _ = _bin_snr_db(axis, amp, floors, target_h, tol_bins=tol)
             harm_snrs.append(snr_h)
 
         if not harm_snrs:
@@ -154,7 +182,7 @@ def _score_fault_comb(
         for sign in (-1.0, 1.0):
             sb_order = h * best_f1 + sign * 1.0
             if 0.25 < sb_order < float(axis[-1]) - 0.5 * d_ord:
-                s_db, _ = _bin_snr_db(axis, amp, sb_order, w_bg, w_guard, tol_bins=1)
+                s_db, _ = _bin_snr_db(axis, amp, floors, sb_order, tol_bins=1)
                 sb_snrs.append(s_db)
     sideband_snr_db = float(np.mean(sb_snrs)) if sb_snrs else 0.0
 
@@ -238,13 +266,17 @@ def diagnose_bearing(
     # Step C: Time-domain squared envelope |z(t)|^2
     env_t = np.ascontiguousarray(z_t.real * z_t.real + z_t.imag * z_t.imag, dtype=np.float64)
 
-    # Step D: Envelope-Then-COT resampling into uniform shaft angle domain
+    # Step D: Envelope-Then-COT resampling into uniform shaft angle domain.
+    # Because |z(t)|^2 is already band-limited to kg_bw, only run the Butterworth
+    # anti-alias filter when kg_bw exceeds the minimum angular Nyquist frequency.
+    f_min_hz = float(np.min(speed.rpm)) / 60.0
+    need_aa = not (use_kurtogram and f_min_hz > 0.0 and kg_bw <= 0.45 * samples_per_rev * f_min_hz)
     env_order = computed_order_tracking(
         VibrationSignal(samples=env_t, fs=signal.fs, unit=signal.unit),
         speed,
         samples_per_rev=samples_per_rev,
         method="cubic",
-        anti_alias=True,
+        anti_alias=need_aa,
         backend=backend,
     )
 
@@ -265,12 +297,18 @@ def diagnose_bearing(
         max_axis=min(max_needed_order, 0.5 * env_order.samples_per_rev),
     )
 
-    # Score all 4 kinematic bearing fault modes
+    # Score all 4 kinematic bearing fault modes using one vectorized local-median floor pass
+    d_ord = float(ses.axis[1] - ses.axis[0])
+    w_bg = max(8, round(0.8 / d_ord))
+    w_guard = max(2, round(0.08 / d_ord))
+    floors = _precompute_local_median_floors(ses.amplitude, w_bg, w_guard)
+
     scores: dict[str, FaultScore] = {}
     detected_modes: list[FaultMode] = []
     for mode, target_ord in scored_targets.items():
         score = _score_fault_comb(
             ses,
+            floors,
             mode,
             target_ord,
             slip_tolerance=slip_tolerance,

@@ -12,7 +12,9 @@ name = "_rotordsp_rs"
 crate-type = ["cdylib"]
 
 [dependencies]
-pyo3 = { version = "0.24", features = ["extension-module", "abi3-py310"] }
+num-complex = "0.4"
+numpy = "0.30"
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py310"] }
 rotordsp-core = { path = "../rotordsp-core" }
 
 [lints]

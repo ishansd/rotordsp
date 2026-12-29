@@ -122,7 +122,7 @@ def _solve_vkf_python(
     banded KKT system (``solve_banded``) for narrowband high-pole systems where
     ``r^2`` would exceed float64 dynamic range.
     """
-    if float(np.max(r_weights)) > 1e6:
+    if float(np.max(r_weights)) > 5e6:
         return _solve_vkf_kkt_python(y, phases, r_weights, filter_poles)
 
     m_total, n = phases.shape
