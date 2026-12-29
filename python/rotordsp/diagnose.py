@@ -12,6 +12,7 @@ from scipy.signal import hilbert
 from rotordsp._backend import Backend
 from rotordsp.envelope import _rfft_amplitude_spectrum
 from rotordsp.kinematics import bearing_fault_orders
+from rotordsp.kurtogram import fast_kurtogram
 from rotordsp.order import computed_order_tracking
 from rotordsp.types import (
     BearingGeometry,
@@ -215,17 +216,25 @@ def diagnose_bearing(
     # Step A: Pre-whitening in the time domain
     x_work = cepstrum_prewhiten(signal.samples, backend=backend) if use_cpw else signal.samples
 
-    # Step B: Optimal resonance band selection via Fast Kurtogram (M2) or full-band Hilbert
+    # Step B: Optimal resonance band selection via Fast Kurtogram or full-band Hilbert
     if use_kurtogram:
-        raise NotImplementedError(
-            "Fast Kurtogram will be wired in Milestone M2; pass use_kurtogram=False in M1."
+        kg = fast_kurtogram(
+            x_work,
+            fs=signal.fs,
+            max_level=kurtogram_max_level,
+            backend=backend,
         )
-    z_t = np.asarray(hilbert(x_work), dtype=np.complex128)
-    kg_center = 0.25 * signal.fs
-    kg_bw = 0.5 * signal.fs
-    env_pow = z_t.real * z_t.real + z_t.imag * z_t.imag
-    mean_p = float(np.mean(env_pow))
-    max_kurt = float(np.mean(env_pow * env_pow) / (mean_p * mean_p + 1e-30) - 2.0)
+        z_t = kg.filtered_analytic
+        kg_center = kg.best_center_freq
+        kg_bw = kg.best_bandwidth
+        max_kurt = kg.max_kurtosis
+    else:
+        z_t = np.asarray(hilbert(x_work), dtype=np.complex128)
+        kg_center = 0.25 * signal.fs
+        kg_bw = 0.5 * signal.fs
+        env_pow = z_t.real * z_t.real + z_t.imag * z_t.imag
+        mean_p = float(np.mean(env_pow))
+        max_kurt = float(np.mean(env_pow * env_pow) / (mean_p * mean_p + 1e-30) - 2.0)
 
     # Step C: Time-domain squared envelope |z(t)|^2
     env_t = np.ascontiguousarray(z_t.real * z_t.real + z_t.imag * z_t.imag, dtype=np.float64)

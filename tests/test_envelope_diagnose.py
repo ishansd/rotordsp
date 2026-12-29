@@ -64,3 +64,59 @@ def test_m1_diagnose_bearing_variable_rpm_without_kurtogram(fault_state: FaultSt
     if fault_state == "BPFI":
         # BPFI has load-zone modulation -> strong +/- 1x sidebands
         assert report.scores["BPFI"].sideband_snr_db > 4.0
+
+
+def test_m2_diagnose_bearing_5class_macro_f1_at_minus_6db_snr() -> None:
+    """Layer 2 gate: 5-class synthetic suite (Healthy/BPFO/BPFI/BSF/Combined) at -6 dB -> F1=1.0."""
+    classes: tuple[FaultStateKind, ...] = ("healthy", "BPFO", "BPFI", "BSF", "combined")
+    predictions: list[str] = []
+
+    for idx, state in enumerate(classes):
+        case = generate_bearing_signal(
+            bearing=ER16K,
+            fault_state=state,
+            combined_faults=("BPFO", "BPFI"),
+            duration_s=2.0,
+            fs=50_000.0,
+            speed_profile="linear_ramp",
+            rpm_start=900.0,
+            rpm_end=1800.0,
+            resonance_hz=12_000.0,
+            damping_alpha=2200.0,
+            slip_jitter=0.008,
+            snr_db=-6.0,
+            gear_mesh_order=18.0,
+            gear_mesh_amp=0.5,
+            seed=42 + idx,
+        )
+        report = diagnose_bearing(
+            case.signal,
+            bearing=ER16K,
+            speed=case.speed,
+            samples_per_rev=512,
+            use_cpw=True,
+            use_kurtogram=True,
+            kurtogram_max_level=6,
+            backend="python",
+        )
+        predictions.append(report.predicted_state)
+        summary = {
+            k: (round(v.snr_db, 2), v.harmonic_hits, v.is_detected)
+            for k, v in report.scores.items()
+        }
+        assert report.predicted_state == state, (
+            f"State {state!r} misclassified as {report.predicted_state!r} "
+            f"(kg_fc={report.kurtogram_center:.1f}, kg_bw={report.kurtogram_bw:.1f}, "
+            f"max_k={report.max_kurtosis:.2f}). Scores: {summary}"
+        )
+
+    # Compute exact 5-class macro-F1
+    f1_scores: list[float] = []
+    for cls in classes:
+        tp = sum(1 for y, p in zip(classes, predictions, strict=True) if y == cls and p == cls)
+        fp = sum(1 for y, p in zip(classes, predictions, strict=True) if y != cls and p == cls)
+        fn = sum(1 for y, p in zip(classes, predictions, strict=True) if y == cls and p != cls)
+        f1 = (2.0 * tp) / (2.0 * tp + fp + fn) if (2 * tp + fp + fn) > 0 else 0.0
+        f1_scores.append(f1)
+    macro_f1 = float(np.mean(f1_scores))
+    assert macro_f1 == 1.0

@@ -14,6 +14,7 @@ from rotordsp.kinematics import (
     bearing_fault_orders,
     gear_mesh_order,
 )
+from rotordsp.kurtogram import extract_kurtogram_band, fast_kurtogram
 from rotordsp.order import computed_order_tracking
 from rotordsp.speed import speed_from_encoder
 from rotordsp.types import (
@@ -52,6 +53,8 @@ __all__ = [
     "cepstrum_prewhiten",
     "computed_order_tracking",
     "diagnose_bearing",
+    "extract_kurtogram_band",
+    "fast_kurtogram",
     "gear_mesh_order",
     "has_rust_backend",
     "speed_from_encoder",
