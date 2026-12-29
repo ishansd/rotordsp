@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from rotordsp._backend import Backend, has_rust_backend
+from rotordsp.datasets import DatasetRecord, load_signal
 from rotordsp.diagnose import diagnose_bearing
 from rotordsp.envelope import squared_envelope_spectrum
 from rotordsp.kinematics import (
@@ -41,6 +42,7 @@ __all__ = [
     "SKF_6205_2RS",
     "Backend",
     "BearingGeometry",
+    "DatasetRecord",
     "EnvelopeSpectrum",
     "FaultDiagnosisReport",
     "FaultScore",
@@ -58,6 +60,7 @@ __all__ = [
     "fast_kurtogram",
     "gear_mesh_order",
     "has_rust_backend",
+    "load_signal",
     "rpm_order_map",
     "speed_from_encoder",
     "speed_tacholess",

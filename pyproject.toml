@@ -67,7 +67,7 @@ select = ["E", "F", "W", "I", "N", "UP", "B", "A", "C4", "SIM", "RUF"]
 ignore = ["N803", "N806"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["rotordsp", "tests"]
+known-first-party = ["benchmarks", "rotordsp", "tests"]
 
 [tool.mypy]
 python_version = "3.10"

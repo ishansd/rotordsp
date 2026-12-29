@@ -318,10 +318,13 @@ def diagnose_bearing(
         if score.is_detected:
             detected_modes.append(mode)
 
-    # Classify overall state.
-    # Physical note: a rolling-element (BSF) defect orbits with the cage and naturally
-    # produces a secondary FTF modulation peak in the envelope spectrum. Suppress FTF as
-    # a subordinate modulation when BSF is strongly dominant (> 6 dB stronger).
+    # Classify overall state with two physical modulation guardrails:
+    # 1. A rolling-element (BSF) defect orbits with the cage and naturally produces a
+    #    subordinate FTF modulation peak; ignore FTF when BSF is > 6 dB stronger.
+    # 2. An inner-race (BPFI) defect produces symmetric +/-1x shaft sidebands; on some
+    #    bearings (e.g. SKF 6203 where BPFI-1 = 3.946 ~= 2*BSF = 3.993) a BPFI sideband
+    #    overlaps another mode's fundamental. Suppress a subordinate mode (> 6 dB weaker
+    #    than BPFI) whose detected order sits on BPFI +/- 1x.
     effective_modes = list(detected_modes)
     if (
         "BSF" in effective_modes
@@ -329,6 +332,26 @@ def diagnose_bearing(
         and scores["FTF"].snr_db < scores["BSF"].snr_db - 6.0
     ):
         effective_modes.remove("FTF")
+
+    if "BPFI" in effective_modes:
+        bpfi_score = scores["BPFI"]
+        bpfi_sidebands = (
+            bpfi_score.detected_order - 2.0,
+            bpfi_score.detected_order - 1.0,
+            bpfi_score.detected_order + 1.0,
+            bpfi_score.detected_order + 2.0,
+        )
+        for other in list(effective_modes):
+            if other == "BPFI":
+                continue
+            other_score = scores[other]
+            near_sb = any(
+                abs(other_score.detected_order - sb) <= slip_tolerance * max(abs(sb), 1.0)
+                for sb in bpfi_sidebands
+                if sb > 0.0
+            )
+            if near_sb and other_score.snr_db < bpfi_score.snr_db - 6.0:
+                effective_modes.remove(other)
 
     if len(effective_modes) == 0:
         predicted_state: PredictedState = "healthy"

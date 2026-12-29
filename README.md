@@ -1,34 +1,76 @@
 # rotordsp
 
-Physics-first DSP library for **variable-speed rotating machinery vibration diagnostics** — pure Python (`NumPy`/`SciPy`) reference algorithms paired with a zero-`unsafe` Rust (`PyO3` / `maturin` / `rustfft`) accelerated core.
+Physics-first DSP library for **variable-speed rotating machinery vibration diagnostics** — deterministic Python (`NumPy`/`SciPy`) reference algorithms paired with a zero-`unsafe` Rust (`PyO3` / `maturin` / `rustfft`) accelerated core.
 
-## Capabilities
+## Why `rotordsp`?
 
-- **Zero-Training-Data Bearing Diagnostics:** Deterministic kinematic fault detection (`BPFO`, `BPFI` with ±1× sidebands, `2×BSF`, `FTF`) under varying shaft speeds — no ML training dataset required.
-- **Tacholess & Encoder Speed Extraction:** Schmitt-trigger encoder IAS and STFT + Viterbi dynamic-programming tacholess IAS.
-- **Computed Order Tracking (COT) & Order Maps:** Monotonic angle-domain resampling (`cubic`, `pchip`, `sinc`) and Envelope-Then-COT processing.
-- **Pre-Whitening & Crossing-Order Separation:** Borghesani Cepstrum Pre-Whitening (CPW), order-domain TSA residual, and 2nd-generation multi-order Vold-Kalman Filtering (VKF).
-- **Antoni 1/3-Binary Fast Kurtogram:** Automatic optimal resonance band selection with transient trimming and full-rate zero-phase complex bandpass envelope extraction.
+Industrial rotating machinery (wind turbines, EV traction motors, CNC spindles, gearboxes, pumps) runs under **time-varying shaft speed (RPM)**. Standard FFTs smear fault harmonics across frequency bins, while end-to-end deep learning breaks down when labeled failure data is unavailable.
+
+`rotordsp` implements the canonical zero-training-data physics pipeline in clean, strictly typed Python + Rust:
+
+```
+Vibration x(t) [+ Optional Encoder p(t)]
+   -> Speed Extraction (Schmitt Encoder IAS or Tacholess STFT-Viterbi IAS)
+   -> Cepstrum Pre-Whitening (CPW) / Multi-Order Vold-Kalman Filter (VKF)
+   -> Antoni 1/3-Binary Fast Kurtogram + Full-Rate Complex Bandpass Extraction
+   -> Envelope-Then-COT Angle-Domain Resampling
+   -> Order-Domain Squared Envelope Spectrum (SES)
+   -> Slip-Tolerant Kinematic Comb SNR Scoring (BPFO, BPFI ±1x, 2xBSF, FTF)
+```
+
+## Key Features
+
+- **Zero ML Dependencies:** Core runtime depends strictly on `numpy`, `scipy`, and the compiled `abi3` Rust extension (`rotordsp._rotordsp_rs`).
+- **Dual-Backend Parity:** Every accelerated Rust primitive is tested against the pure-Python reference to `rtol=1e-5, atol=1e-7`, selectable at runtime via `backend="auto" | "rust" | "python"`.
+- **Edge-Ready Latency:** `23.16 ms` end-to-end on a 1-second 50 kHz (`50,000`-sample) edge window on single-core CPU (`1.15 MiB` Python-heap peak).
+- **Zero `unsafe` Rust:** `rotordsp-core` forbids `unsafe` code and has zero Python dependency, ready for future embedded / C-ABI integration.
 
 ## Quickstart
 
 ```python
+import numpy as np
 import rotordsp
 
-orders = rotordsp.bearing_fault_orders(rotordsp.ER16K)
-print(orders)
+# 1. Inspect theoretical bearing characteristic orders
+print(rotordsp.bearing_fault_orders(rotordsp.ER16K))
 # {'FTF': 0.3969..., 'BPFO': 3.5724..., 'BPFI': 5.4276..., 'BSF': 2.3226...}
+
+# 2. Load a signal (.npy, .npz, .csv, .mat) and run end-to-end diagnosis
+signal = rotordsp.load_signal("recording.mat", fs=50_000.0, key="Channel_1")
+report = rotordsp.diagnose_bearing(
+    signal,
+    bearing=rotordsp.ER16K,
+    rpm_bounds=(600.0, 2000.0),  # Tacholess IAS (or pass speed=speed_from_encoder(...))
+)
+print(report.predicted_state, report.to_dict())
 ```
 
-## Development
+## Performance Summary (Python vs. Rust)
+
+| Benchmark | Python (ms) | Rust (ms) | Speedup |
+| --- | ---: | ---: | ---: |
+| CPW (`50k` samples) | 2.81 | 1.16 | 2.4× |
+| COT cubic (`50k` → `512` spr) | 11.96 | 3.94 | 3.0× |
+| Fast Kurtogram (`50k`, `L=6`) | 127.95 | 18.64 | 6.9× |
+| VKF 2-order coupled (`20k`, `p=2`) | 16.62 | 9.81 | 1.7× |
+| End-to-end `diagnose_bearing` (1 s @ 50 kHz) | 134.14 | **23.16** | **5.8×** |
+| End-to-end `diagnose_bearing` (10 s @ 200 kHz, 2M) | 5596.01 | 1014.88 | 5.5× |
+
+See [docs/algorithms.md](docs/algorithms.md) for mathematical derivations and [docs/benchmarks.md](docs/benchmarks.md) for full benchmark instructions.
+
+## Development & Verification
 
 ```bash
 uv venv --python 3.12
-uv pip install -e ".[dev]"
+uv pip install numpy scipy pytest ruff mypy maturin
+maturin develop --release --uv
+
+ruff format --check .
 ruff check .
 mypy --strict python/rotordsp
 pytest
-cargo check --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
 ## License
