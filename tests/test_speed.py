@@ -5,8 +5,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from rotordsp.speed import speed_from_encoder
-from tests.synthetic import generate_speed_profile, synthesize_encoder
+from rotordsp.speed import speed_from_encoder, speed_tacholess
+from rotordsp.types import VibrationSignal
+from tests.synthetic import SpeedProfileKind, generate_speed_profile, synthesize_encoder
 
 
 def test_encoder_ias_ramp_with_10pct_noise() -> None:
@@ -85,3 +86,52 @@ def test_encoder_ias_validation_guards() -> None:
         bad = np.sin(np.linspace(0, 100, 1000))
         bad[5] = np.nan
         speed_from_encoder(bad, fs=10_000.0)
+
+
+@pytest.mark.parametrize("profile", ["linear_ramp", "sinusoidal"])
+def test_tacholess_viterbi_ias_on_sweeps_at_0db_snr(profile: SpeedProfileKind) -> None:
+    """Layer 2 gate: Tacholess Viterbi IAS on linear & sinusoidal sweeps (0 dB) -> RMSE < 1.5%."""
+    fs = 10_000.0
+    duration_s = 3.0
+    n_samples = round(duration_s * fs)
+    rng = np.random.Generator(np.random.PCG64(42))
+
+    truth = generate_speed_profile(n_samples, fs, profile=profile, rpm_start=900.0, rpm_end=1800.0)
+    # 1x shaft tone + competing 2x/3x harmonics (to verify zero harmonic jumps!) at 0 dB SNR
+    clean_1x = 1.0 * np.sin(1.0 * truth.theta_rad)
+    harmonics = 0.8 * np.sin(2.0 * truth.theta_rad + 0.5) + 0.5 * np.sin(3.0 * truth.theta_rad)
+    sig_rms = float(np.sqrt(np.mean(clean_1x * clean_1x)))
+    noise = rng.normal(0.0, sig_rms, size=n_samples)  # 0 dB SNR on 1x fundamental
+    sig = VibrationSignal(samples=clean_1x + harmonics + noise, fs=fs)
+
+    est = speed_tacholess(
+        sig,
+        rpm_bounds=(700.0, 2100.0),
+        harmonic_order=1.0,
+        smoothness_penalty=5.0,
+        backend="python",
+    )
+    assert est.method == "tacholess"
+    assert est.rpm.size == n_samples
+
+    # Exclude 10% edge window where STFT zero-padding touches endpoints
+    margin = round(0.10 * n_samples)
+    rel_err = (est.rpm[margin:-margin] - truth.rpm[margin:-margin]) / truth.rpm[margin:-margin]
+    rel_rmse = float(np.sqrt(np.mean(rel_err * rel_err)))
+    max_rel_err = float(np.max(np.abs(rel_err)))
+
+    assert rel_rmse < 0.015, (
+        f"Expected tacholess RMSE < 1.5% on {profile}, got {rel_rmse * 100:.3f}%"
+    )
+    # Zero harmonic jumps (would cause ~100% error if path jumped from 1x to 2x)
+    assert max_rel_err < 0.08, (
+        f"Suspected harmonic jump on {profile}: max err {max_rel_err * 100:.2f}%"
+    )
+
+
+def test_tacholess_validation_guards() -> None:
+    sig = VibrationSignal(samples=np.zeros(2048), fs=10_000.0)
+    with pytest.raises(ValueError, match="rpm_bounds"):
+        speed_tacholess(sig, rpm_bounds=(1800.0, 900.0))
+    with pytest.raises(ValueError, match="Nyquist"):
+        speed_tacholess(sig, rpm_bounds=(600.0, 400_000.0), harmonic_order=1.0)

@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from scipy.fft import rfft, rfftfreq
 
-from rotordsp.order import computed_order_tracking
+from rotordsp.order import computed_order_tracking, rpm_order_map
 from rotordsp.types import VibrationSignal
 from tests.synthetic import generate_speed_profile
 
@@ -71,3 +71,28 @@ def test_cot_validation_guards() -> None:
         computed_order_tracking(sig, speed, samples_per_rev=1)
     with pytest.raises(ValueError, match="method"):
         computed_order_tracking(sig, speed, method="nearest")  # type: ignore[arg-type]
+
+
+def test_rpm_order_map_tracks_constant_orders() -> None:
+    """M3 gate: rpm_order_map cleanly resolves shaft orders across an RPM sweep."""
+    fs = 10_000.0
+    n_samples = round(3.0 * fs)
+    speed = generate_speed_profile(
+        n_samples, fs, profile="linear_ramp", rpm_start=600.0, rpm_end=1800.0
+    )
+    x = 2.0 * np.cos(2.0 * speed.theta_rad) + 1.2 * np.cos(5.0 * speed.theta_rad + 0.3)
+    sig = VibrationSignal(samples=x, fs=fs)
+
+    rpm_axis, order_axis, amp_map = rpm_order_map(sig, speed, max_order=10.0, order_resolution=0.1)
+    assert rpm_axis.ndim == 1 and rpm_axis.size >= 5
+    assert order_axis.ndim == 1 and float(order_axis[-1]) == pytest.approx(10.0, abs=0.1)
+    assert amp_map.shape == (rpm_axis.size, order_axis.size)
+    assert float(rpm_axis[-1]) > float(rpm_axis[0])
+
+    # Every RPM frame should peak at order 2.0 with ~2.0 amplitude, and have strong 5.0 peak
+    mean_spec = np.mean(amp_map, axis=0)
+    idx_2 = int(np.argmin(np.abs(order_axis - 2.0)))
+    idx_5 = int(np.argmin(np.abs(order_axis - 5.0)))
+    assert int(np.argmax(mean_spec)) == idx_2
+    assert float(mean_spec[idx_2]) == pytest.approx(2.0, rel=0.15)
+    assert float(mean_spec[idx_5]) == pytest.approx(1.2, rel=0.15)

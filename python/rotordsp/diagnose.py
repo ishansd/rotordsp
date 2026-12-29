@@ -14,6 +14,7 @@ from rotordsp.envelope import _rfft_amplitude_spectrum
 from rotordsp.kinematics import bearing_fault_orders
 from rotordsp.kurtogram import fast_kurtogram
 from rotordsp.order import computed_order_tracking
+from rotordsp.speed import speed_tacholess
 from rotordsp.types import (
     BearingGeometry,
     EnvelopeSpectrum,
@@ -204,9 +205,7 @@ def diagnose_bearing(
     if speed is None:
         if rpm_bounds is None:
             raise ValueError("Either 'speed' or 'rpm_bounds' must be provided.")
-        raise NotImplementedError(
-            "Tacholess speed estimation inside diagnose_bearing will be wired in Milestone M3."
-        )
+        speed = speed_tacholess(signal, rpm_bounds=rpm_bounds, backend=backend)
 
     if not (0.0 < slip_tolerance < 0.25):
         raise ValueError(f"slip_tolerance must be in (0, 0.25), got {slip_tolerance}.")

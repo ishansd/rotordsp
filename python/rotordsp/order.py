@@ -7,13 +7,14 @@ from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.fft import rfft, rfftfreq
 from scipy.interpolate import CubicSpline, PchipInterpolator
 from scipy.signal import butter, sosfiltfilt
 
 from rotordsp._backend import Backend, resolve_backend
 from rotordsp.types import OrderSignal, SpeedProfile, VibrationSignal
 
-__all__ = ["computed_order_tracking"]
+__all__ = ["computed_order_tracking", "rpm_order_map"]
 
 
 def _sinc_interpolate(
@@ -169,4 +170,74 @@ def computed_order_tracking(
         samples_per_rev=float(samples_per_rev),
         n_revolutions=float(n_out) / float(samples_per_rev),
         theta_start_rad=float(theta[0]),
+    )
+
+
+def rpm_order_map(
+    signal: VibrationSignal,
+    speed: SpeedProfile,
+    max_order: float = 20.0,
+    order_resolution: float = 0.1,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """Compute a time-varying RPM-vs-Order spectrogram (waterfall order map).
+
+    Resamples the vibration signal into the uniform shaft-angle domain via COT,
+    then evaluates overlapping Hann-windowed order spectra across revolution
+    windows to map order amplitude against instantaneous shaft RPM.
+
+    Returns
+    -------
+    tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]
+        ``(rpm_axis, order_axis, amplitude_map)`` where ``amplitude_map`` has
+        shape ``(rpm_axis.size, order_axis.size)``.
+    """
+    if not math.isfinite(max_order) or max_order <= 0.0:
+        raise ValueError(f"max_order must be finite and > 0, got {max_order!r}.")
+    if not math.isfinite(order_resolution) or order_resolution <= 0.0:
+        raise ValueError(f"order_resolution must be finite and > 0, got {order_resolution!r}.")
+    if order_resolution >= max_order:
+        raise ValueError("order_resolution must be strictly smaller than max_order.")
+
+    # Pick angular sampling density comfortably above Nyquist for max_order
+    spr = max(64, 1 << math.ceil(math.log2(max(4.0 * max_order, 64.0))))
+    order_sig = computed_order_tracking(
+        signal, speed, samples_per_rev=spr, method="cubic", anti_alias=True
+    )
+    x_ang = order_sig.samples
+    n_ang = x_ang.size
+    n_revs = order_sig.n_revolutions
+
+    win_revs = min(max(4.0, 1.0 / order_resolution), max(2.0, 0.5 * n_revs))
+    win_len = min(n_ang, max(32, round(win_revs * spr)))
+    hop = max(1, win_len // 4)
+    nfft = max(win_len, round(float(spr) / order_resolution))
+
+    order_axis = np.arange(0.0, max_order + 0.5 * order_resolution, order_resolution)
+    raw_orders = np.asarray(rfftfreq(nfft, d=1.0 / float(spr)), dtype=np.float64)
+
+    win = np.hanning(win_len)
+    win_sum = float(np.sum(win))
+
+    starts = list(range(0, max(1, n_ang - win_len + 1), hop))
+    n_frames = len(starts)
+    rpm_axis = np.empty(n_frames, dtype=np.float64)
+    amp_map = np.empty((n_frames, order_axis.size), dtype=np.float64)
+
+    theta_step = 2.0 * math.pi / float(spr)
+    for idx_f, st in enumerate(starts):
+        seg = x_ang[st : st + win_len]
+        if seg.size < win_len:
+            seg = np.pad(seg, (0, win_len - seg.size), mode="constant")
+        seg_c = (seg - float(np.mean(seg))) * win
+        spec = np.abs(rfft(seg_c, n=nfft)) * (2.0 / (win_sum + 1e-30))
+        spec[0] *= 0.5
+        amp_map[idx_f, :] = np.interp(order_axis, raw_orders, spec)
+
+        center_theta = order_sig.theta_start_rad + (float(st) + 0.5 * float(win_len)) * theta_step
+        rpm_axis[idx_f] = float(np.interp(center_theta, speed.theta_rad, speed.rpm))
+
+    return (
+        np.ascontiguousarray(rpm_axis, dtype=np.float64),
+        np.ascontiguousarray(order_axis, dtype=np.float64),
+        np.ascontiguousarray(amp_map, dtype=np.float64),
     )

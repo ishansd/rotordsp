@@ -120,3 +120,35 @@ def test_m2_diagnose_bearing_5class_macro_f1_at_minus_6db_snr() -> None:
         f1_scores.append(f1)
     macro_f1 = float(np.mean(f1_scores))
     assert macro_f1 == 1.0
+
+
+def test_m3_diagnose_bearing_tacholess_end_to_end() -> None:
+    """Verify end-to-end tacholess bearing diagnosis without an encoder SpeedProfile."""
+    case = generate_bearing_signal(
+        bearing=ER16K,
+        fault_state="BPFO",
+        duration_s=3.0,
+        fs=50_000.0,
+        speed_profile="linear_ramp",
+        rpm_start=900.0,
+        rpm_end=1500.0,
+        resonance_hz=12_000.0,
+        slip_jitter=0.008,
+        snr_db=-3.0,
+        shaft_harmonics=((1.0, 1.5), (2.0, 0.5)),
+        gear_mesh_order=18.0,
+        gear_mesh_amp=0.5,
+        seed=77,
+    )
+    report = diagnose_bearing(
+        case.signal,
+        bearing=ER16K,
+        speed=None,
+        rpm_bounds=(700.0, 1800.0),
+        samples_per_rev=512,
+        use_cpw=True,
+        use_kurtogram=True,
+        backend="python",
+    )
+    assert report.predicted_state == "BPFO"
+    assert report.mean_rpm == pytest.approx(1200.0, rel=0.05)

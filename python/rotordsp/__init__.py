@@ -15,8 +15,8 @@ from rotordsp.kinematics import (
     gear_mesh_order,
 )
 from rotordsp.kurtogram import extract_kurtogram_band, fast_kurtogram
-from rotordsp.order import computed_order_tracking
-from rotordsp.speed import speed_from_encoder
+from rotordsp.order import computed_order_tracking, rpm_order_map
+from rotordsp.speed import speed_from_encoder, speed_tacholess
 from rotordsp.types import (
     BearingGeometry,
     EnvelopeSpectrum,
@@ -28,6 +28,7 @@ from rotordsp.types import (
     VibrationSignal,
     VoldKalmanResult,
 )
+from rotordsp.vold_kalman import vold_kalman_filter
 from rotordsp.whitening import cepstrum_prewhiten, tsa_residual
 
 __version__ = "0.1.0"
@@ -57,7 +58,10 @@ __all__ = [
     "fast_kurtogram",
     "gear_mesh_order",
     "has_rust_backend",
+    "rpm_order_map",
     "speed_from_encoder",
+    "speed_tacholess",
     "squared_envelope_spectrum",
     "tsa_residual",
+    "vold_kalman_filter",
 ]
