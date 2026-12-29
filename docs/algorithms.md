@@ -19,12 +19,22 @@ $$\rho = \frac{d}{D}\cos\phi$$
 - **Ball Pass Frequency Inner (BPFI):** $\text{BPFI} = \frac{N_b}{2}(1 + \rho)$
 - **Ball Spin Frequency (BSF):** $\text{BSF} = \frac{D}{2d}(1 - \rho^2)$
 
-**Physical note on ball defects:** A single spall on a rolling element strikes
-*both* the inner race and the outer race once per spin revolution, producing
-impacts at **$2 \times \text{BSF}$** modulated by $\text{FTF}$ as the ball
-orbits the radial load zone. `diagnose_bearing` therefore scores **$2 \times \text{BSF}$**
-as the ball-fault harmonic comb and suppresses subordinate FTF modulation when
-BSF is strongly dominant ($> 6\text{ dB}$ above FTF).
+**Physical note on ball defects & modulation guardrails:** A single spall on a
+rolling element strikes *both* the inner race and the outer race once per spin
+revolution, producing impacts at **$2 \times \text{BSF}$** modulated by
+$\text{FTF}$. `diagnose_bearing` therefore scores **$2 \times \text{BSF}$** as
+the ball-fault comb and applies three physics-grounded guardrails:
+1. Optional anti-aliased band-limiting (`max_freq_hz`) restricts analysis to the
+   accelerometer's usable mechanical bandwidth on oversampled DAQs.
+2. When a wide `slip_tolerance` window stretches near an integer shaft order $k$
+   for a non-integer bearing fault order, candidate bins within $\pm\max(0.04, 2\Delta o)$
+   of $k$ are excluded so synchronous shaft harmonics ($k, 2k, 3k$) cannot
+   masquerade as a bearing fault comb.
+3. Subordinate cage modulation ($\text{FTF}$ weaker than a detected primary
+   race/ball fault) and subordinate shaft-modulation sidebands sitting within
+   $\pm\max(0.05, 3\Delta o)$ of $m \cdot f_{\text{dom}} \pm k$ ($m \in \{1, 2\},
+   k \in \{1, 2\}$, $> 3\text{ dB}$ weaker than the dominant mode) are suppressed
+   rather than mislabeled as `"combined"`.
 
 ---
 
@@ -32,20 +42,30 @@ BSF is strongly dominant ($> 6\text{ dB}$ above FTF).
 
 ### 2.1 Encoder IAS (`speed_from_encoder`)
 1. Adaptive crossing threshold: $T = \frac{1}{2}(P_{95}(p) + P_5(p))$, swing $S = P_{95} - P_5$.
-2. Vectorized Schmitt trigger with hysteresis $\pm 0.10 S$ rejects electrical
+2. Fully vectorized Schmitt trigger with hysteresis $\pm 0.10 S$ rejects electrical
    bounce and broadband noise; exact crossing timestamps are refined linearly
-   between straddling samples.
+   between straddling samples (both 1-sample and multi-sample transitions).
 3. Monotonic PCHIP (`PchipInterpolator`) maps unwrapped edge angles
    $\theta_k = 2\pi k / \text{PPR}$ onto uniform sample timestamps with safe
    non-negative linear boundary extrapolation and `np.maximum.accumulate`.
 4. Instantaneous speed $\text{RPM}(t) = \frac{60}{2\pi} \frac{d\theta}{dt}$ is
    computed from the analytical PCHIP derivative and smoothed with a quadratic
-   Savitzky-Golay filter (`polyorder=2`, preserving linear ramps with zero bias).
+   Savitzky-Golay filter (`polyorder=2`, using $O(N \log W)$ overlap-add
+   convolution for large high-rate windows $W > 255$, preserving exact
+   `"interp"` boundary behavior and linear ramps with zero bias).
 
 ### 2.2 Tacholess Viterbi IAS (`speed_tacholess`)
-1. Hann-windowed STFT magnitude $S[f, k]$ restricted to
-   $[f_{\min}, f_{\max}] = \frac{\text{harmonic\_order}}{60}[\text{rpm}_{\min}, \text{rpm}_{\max}]$.
-2. Frame-wise log-median normalization: $S_{\text{norm}}[f, k] = \ln(S[f, k] + \epsilon) - \operatorname{median}_f \ln(S[f, k] + \epsilon)$.
+1. Automatic multi-stage anti-aliased decimation when the input sampling rate
+   heavily oversamples the tracked shaft band ($f_s \ge 48 f_{\max}$), preserving
+   $\ge 4\times$ shaft harmonics and guaranteeing $\Delta f \le 0.5\text{ Hz}$
+   even on 200 kHz DAQ recordings.
+2. Hann-windowed STFT magnitude $S[f, k]$ restricted to
+   $[f_{\min}, f_{\max}] = \frac{\text{harmonic\_order}}{60}[\text{rpm}_{\min}, \text{rpm}_{\max}]$,
+   with frame-wise log-median normalization. When tracking the $1\times$
+   fundamental (`harmonic_order == 1.0`), a multi-harmonic comb emission adds
+   positive excess log-energy at $2\times$ ($0.5$ weight) and $3\times$ ($0.25$
+   weight) to reinforce the true $1\times$ ridge against strong $2\times$
+   misalignment harmonics.
 3. Viterbi dynamic programming minimizes:
    $$J(f_{0:K-1}) = \sum_{k=0}^{K-1} \left(-S_{\text{norm}}[f_k, k]\right) + \sum_{k=1}^{K-1} \lambda \Delta t_{\text{hop}} \left(\frac{(f_k - f_{k-1}) / \Delta t_{\text{hop}}}{S_{\text{ref}}}\right)^2$$
    Notice the $\Delta t_{\text{hop}}$ scaling makes the path penalty the exact

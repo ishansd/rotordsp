@@ -11,18 +11,19 @@ import pytest
 
 from benchmarks.run_paderborn import evaluate_paderborn
 from benchmarks.run_uottawa import evaluate_records
-from rotordsp.datasets import iter_paderborn_records, iter_uottawa_records
+from rotordsp.datasets import iter_paderborn_records, stream_uottawa_records
 
 
 @pytest.mark.benchmark
 def test_uottawa_real_dataset_benchmark() -> None:
     """Layer 3 target: uOttawa Macro-F1 >= 0.90; tacholess median RPM RMSE < 2.5%."""
     try:
-        records = iter_uottawa_records(include_ball_and_combined=False)
+        macro_f1, med_rmse_pct, _ = evaluate_records(
+            stream_uottawa_records(include_ball_and_combined=False), backend="auto"
+        )
     except FileNotFoundError as exc:
         pytest.skip(str(exc))
 
-    macro_f1, med_rmse_pct, _ = evaluate_records(records, backend="auto")
     assert macro_f1 >= 0.90, f"Expected uOttawa Macro-F1 >= 0.90, got {macro_f1:.3f}"
     assert med_rmse_pct < 2.5, f"Expected median tacholess RMSE < 2.5%, got {med_rmse_pct:.2f}%"
 

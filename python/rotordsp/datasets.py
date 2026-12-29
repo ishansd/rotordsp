@@ -7,6 +7,7 @@ local cache directory (default ``~/.cache/rotordsp`` or ``$ROTORDSP_CACHE_DIR``)
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -28,6 +29,7 @@ __all__ = [
     "load_signal",
     "parse_paderborn_label",
     "parse_uottawa_filename",
+    "stream_uottawa_records",
 ]
 
 DatasetName = Literal["uottawa", "paderborn", "cwru", "mfpt", "ims"]
@@ -240,12 +242,12 @@ def parse_uottawa_filename(
     return (health_map[parts[0]], regime)
 
 
-def iter_uottawa_records(
+def stream_uottawa_records(
     root: str | Path | None = None,
     *,
     include_ball_and_combined: bool = False,
-) -> list[DatasetRecord]:
-    """Load cached uOttawa Time-Varying Speed `.mat` records (200 kHz, ER16K, 1024-CPR encoder)."""
+) -> Iterator[DatasetRecord]:
+    """Lazily yield cached uOttawa `.mat` records one file at a time (low peak RAM)."""
     target = Path(root) if root is not None else cache_dir("uottawa")
     if not target.exists():
         raise _missing_dataset_error("uottawa", target)
@@ -254,7 +256,6 @@ def iter_uottawa_records(
     if not mat_files:
         raise _missing_dataset_error("uottawa", target)
 
-    records: list[DatasetRecord] = []
     for path in mat_files:
         try:
             label, regime = parse_uottawa_filename(path.name)
@@ -269,19 +270,30 @@ def iter_uottawa_records(
         vib = arrays[vib_key].reshape(-1)
         enc = arrays[enc_key].reshape(-1) if enc_key is not None else None
 
-        records.append(
-            DatasetRecord(
-                record_id=path.stem,
-                signal=VibrationSignal(samples=vib, fs=200_000.0, unit="g"),
-                bearing=ER16K,
-                label=label,
-                encoder=enc,
-                pulses_per_rev=1024 if enc is not None else None,
-                speed_regime=regime,
-                source_path=path,
-            )
+        yield DatasetRecord(
+            record_id=path.stem,
+            signal=VibrationSignal(samples=vib, fs=200_000.0, unit="g"),
+            bearing=ER16K,
+            label=label,
+            encoder=enc,
+            pulses_per_rev=1024 if enc is not None else None,
+            speed_regime=regime,
+            source_path=path,
         )
-    return records
+
+
+def iter_uottawa_records(
+    root: str | Path | None = None,
+    *,
+    include_ball_and_combined: bool = False,
+) -> list[DatasetRecord]:
+    """Load cached uOttawa Time-Varying Speed `.mat` records (200 kHz, ER16K, 1024-CPR encoder)."""
+    return list(
+        stream_uottawa_records(
+            root=root,
+            include_ball_and_combined=include_ball_and_combined,
+        )
+    )
 
 
 def parse_paderborn_label(bearing_code: str) -> Literal["healthy", "BPFO", "BPFI", "combined"]:

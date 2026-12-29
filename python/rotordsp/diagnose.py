@@ -7,7 +7,7 @@ from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.signal import hilbert
+from scipy.signal import decimate, hilbert
 
 from rotordsp._backend import Backend
 from rotordsp.envelope import _rfft_amplitude_spectrum
@@ -145,9 +145,23 @@ def _score_fault_comb(
     best_f1 = target_order
     best_harm_snrs: list[float] = []
 
+    # Bearing fault orders are asynchronous with shaft rotation. When a wide
+    # slip_tolerance window stretches near an integer shaft order k (while the
+    # theoretical fault order itself is clearly non-integer), skip bins right on
+    # integer k so synchronous shaft harmonics (k, 2k, 3k) cannot masquerade as
+    # a bearing fault comb.
+    int_guard = max(0.04, 2.0 * d_ord)
+
     # Search candidate fundamental slip bins and evaluate coherent comb h = 1..n_harmonics
     for cand_idx in range(idx_lo, idx_hi + 1):
         cand_f1 = float(axis[cand_idx])
+        nearest_int = round(cand_f1)
+        if (
+            nearest_int >= 1
+            and abs(cand_f1 - nearest_int) <= int_guard
+            and abs(target_order - nearest_int) > 0.08
+        ):
+            continue
         harm_snrs: list[float] = []
         for h in range(1, n_harmonics + 1):
             target_h = h * cand_f1
@@ -205,6 +219,55 @@ def _score_fault_comb(
     )
 
 
+def _decimate_to_max_freq(
+    samples: NDArray[np.float64],
+    fs: float,
+    speed: SpeedProfile,
+    max_freq_hz: float,
+) -> tuple[NDArray[np.float64], float, SpeedProfile]:
+    """Anti-alias decimate signal and sample-aligned speed profile to ``max_freq_hz``."""
+    total_q = math.floor(fs / (2.0 * max_freq_hz))
+    if total_q < 2 or samples.size // total_q < 64:
+        return (samples, fs, speed)
+
+    x_work = samples
+    fs_work = fs
+    time_s = speed.time_s
+    theta_rad = speed.theta_rad
+    rpm = speed.rpm
+
+    remaining = total_q
+    while remaining >= 2:
+        # Factor into stages <= 10 for numerical stability of 8th-order IIR decimation
+        stage = 10
+        while stage > 2 and remaining % stage != 0:
+            stage -= 1
+        if remaining % stage != 0:
+            stage = min(10, remaining)
+        if x_work.size // stage < 64:
+            break
+        x_work = np.ascontiguousarray(
+            decimate(x_work, stage, ftype="iir", zero_phase=True), dtype=np.float64
+        )
+        fs_work /= float(stage)
+        n_dec = x_work.size
+        time_s = time_s[::stage][:n_dec]
+        theta_rad = theta_rad[::stage][:n_dec]
+        rpm = rpm[::stage][:n_dec]
+        if remaining % stage == 0:
+            remaining //= stage
+        else:
+            break
+
+    speed_work = SpeedProfile(
+        time_s=time_s,
+        theta_rad=theta_rad,
+        rpm=rpm,
+        method=speed.method,
+    )
+    return (x_work, fs_work, speed_work)
+
+
 def diagnose_bearing(
     signal: VibrationSignal,
     bearing: BearingGeometry,
@@ -216,18 +279,22 @@ def diagnose_bearing(
     kurtogram_max_level: int = 6,
     slip_tolerance: float = 0.025,
     snr_threshold_db: float = 6.0,
+    max_freq_hz: float | None = None,
     backend: Backend = "auto",
 ) -> FaultDiagnosisReport:
     """Run the end-to-end physics-first Envelope-Then-COT bearing diagnostic pipeline.
 
     Default pipeline (Section 5.7):
     1. Resolve shaft ``SpeedProfile`` (provided or tacholess via ``rpm_bounds``).
-    2. Optional Cepstrum Pre-Whitening (CPW) in the time domain.
-    3. Optional Antoni 1/3-binary Fast Kurtogram optimal bandpass analytic
+    2. Optional anti-aliased band-limiting to the sensor's usable mechanical
+       bandwidth ``max_freq_hz`` (prevents dead high-frequency EMI bands from
+       hijacking the Kurtogram on oversampled DAQs).
+    3. Optional Cepstrum Pre-Whitening (CPW) in the time domain.
+    4. Optional Antoni 1/3-binary Fast Kurtogram optimal bandpass analytic
        envelope (else full-band Hilbert analytic signal).
-    4. Compute time-domain squared envelope ``|z(t)|^2`` and COT-resample into
+    5. Compute time-domain squared envelope ``|z(t)|^2`` and COT-resample into
        the uniform shaft-angle domain (Envelope-Then-COT).
-    5. Compute order-domain SES and score ``BPFO``, ``BPFI`` (±1x sidebands),
+    6. Compute order-domain SES and score ``BPFO``, ``BPFI`` (±1x sidebands),
        ``2 * BSF``, and ``FTF`` via slip-consistent harmonic comb SNR.
     """
     if speed is None:
@@ -239,15 +306,25 @@ def diagnose_bearing(
         raise ValueError(f"slip_tolerance must be in (0, 0.25), got {slip_tolerance}.")
     if not math.isfinite(snr_threshold_db) or snr_threshold_db <= 0.0:
         raise ValueError(f"snr_threshold_db must be finite and > 0, got {snr_threshold_db}.")
+    if max_freq_hz is not None and (not math.isfinite(max_freq_hz) or max_freq_hz <= 0.0):
+        raise ValueError(f"max_freq_hz must be finite and > 0, got {max_freq_hz}.")
+
+    samples_in = signal.samples
+    fs_in = signal.fs
+    speed_in = speed
+    if max_freq_hz is not None:
+        samples_in, fs_in, speed_in = _decimate_to_max_freq(
+            samples_in, fs_in, speed_in, max_freq_hz
+        )
 
     # Step A: Pre-whitening in the time domain
-    x_work = cepstrum_prewhiten(signal.samples, backend=backend) if use_cpw else signal.samples
+    x_work = cepstrum_prewhiten(samples_in, backend=backend) if use_cpw else samples_in
 
     # Step B: Optimal resonance band selection via Fast Kurtogram or full-band Hilbert
     if use_kurtogram:
         kg = fast_kurtogram(
             x_work,
-            fs=signal.fs,
+            fs=fs_in,
             max_level=kurtogram_max_level,
             backend=backend,
         )
@@ -257,8 +334,8 @@ def diagnose_bearing(
         max_kurt = kg.max_kurtosis
     else:
         z_t = np.asarray(hilbert(x_work), dtype=np.complex128)
-        kg_center = 0.25 * signal.fs
-        kg_bw = 0.5 * signal.fs
+        kg_center = 0.25 * fs_in
+        kg_bw = 0.5 * fs_in
         env_pow = z_t.real * z_t.real + z_t.imag * z_t.imag
         mean_p = float(np.mean(env_pow))
         max_kurt = float(np.mean(env_pow * env_pow) / (mean_p * mean_p + 1e-30) - 2.0)
@@ -269,11 +346,11 @@ def diagnose_bearing(
     # Step D: Envelope-Then-COT resampling into uniform shaft angle domain.
     # Because |z(t)|^2 is already band-limited to kg_bw, only run the Butterworth
     # anti-alias filter when kg_bw exceeds the minimum angular Nyquist frequency.
-    f_min_hz = float(np.min(speed.rpm)) / 60.0
+    f_min_hz = float(np.min(speed_in.rpm)) / 60.0
     need_aa = not (use_kurtogram and f_min_hz > 0.0 and kg_bw <= 0.45 * samples_per_rev * f_min_hz)
     env_order = computed_order_tracking(
-        VibrationSignal(samples=env_t, fs=signal.fs, unit=signal.unit),
-        speed,
+        VibrationSignal(samples=env_t, fs=fs_in, unit=signal.unit),
+        speed_in,
         samples_per_rev=samples_per_rev,
         method="cubic",
         anti_alias=need_aa,
@@ -319,38 +396,39 @@ def diagnose_bearing(
             detected_modes.append(mode)
 
     # Classify overall state with two physical modulation guardrails:
-    # 1. A rolling-element (BSF) defect orbits with the cage and naturally produces a
-    #    subordinate FTF modulation peak; ignore FTF when BSF is > 6 dB stronger.
-    # 2. An inner-race (BPFI) defect produces symmetric +/-1x shaft sidebands; on some
-    #    bearings (e.g. SKF 6203 where BPFI-1 = 3.946 ~= 2*BSF = 3.993) a BPFI sideband
-    #    overlaps another mode's fundamental. Suppress a subordinate mode (> 6 dB weaker
-    #    than BPFI) whose detected order sits on BPFI +/- 1x.
+    # 1. Any primary race/ball defect (BPFO, BPFI, BSF) routinely excites a
+    #    subordinate cage modulation peak at FTF (Randall & Antoni 2011). When a
+    #    primary fault is stronger than FTF, treat FTF as modulation rather than
+    #    an independent second fault.
+    # 2. Load-zone / shaft-misalignment modulation of a dominant race/ball fault
+    #    produces exact shaft-order sidebands at m * f_dom +/- k (m in {1, 2},
+    #    k in {1, 2}). When a subordinate mode (> 3 dB weaker than the dominant
+    #    mode) locks onto one of those exact sidebands (within max(0.05, 3*d_ord)),
+    #    suppress the sideband alias rather than mislabeling as "combined".
     effective_modes = list(detected_modes)
-    if (
-        "BSF" in effective_modes
-        and "FTF" in effective_modes
-        and scores["FTF"].snr_db < scores["BSF"].snr_db - 6.0
-    ):
-        effective_modes.remove("FTF")
+    primary_modes: list[FaultMode] = [m for m in effective_modes if m in ("BPFO", "BPFI", "BSF")]
+    if primary_modes and "FTF" in effective_modes:
+        max_primary_snr = max(scores[m].snr_db for m in primary_modes)
+        if scores["FTF"].snr_db < max_primary_snr:
+            effective_modes.remove("FTF")
 
-    if "BPFI" in effective_modes:
-        bpfi_score = scores["BPFI"]
-        bpfi_sidebands = (
-            bpfi_score.detected_order - 2.0,
-            bpfi_score.detected_order - 1.0,
-            bpfi_score.detected_order + 1.0,
-            bpfi_score.detected_order + 2.0,
+    primary_modes = [m for m in effective_modes if m in ("BPFO", "BPFI", "BSF")]
+    if len(primary_modes) >= 2:
+        dom_mode = max(primary_modes, key=lambda m: scores[m].snr_db)
+        dom_score = scores[dom_mode]
+        sb_tol = max(0.05, 3.0 * d_ord)
+        dom_sidebands = tuple(
+            m * dom_score.detected_order + k
+            for m in (1.0, 2.0)
+            for k in (-2.0, -1.0, 1.0, 2.0)
+            if m * dom_score.detected_order + k > 0.0
         )
-        for other in list(effective_modes):
-            if other == "BPFI":
+        for other in list(primary_modes):
+            if other == dom_mode:
                 continue
             other_score = scores[other]
-            near_sb = any(
-                abs(other_score.detected_order - sb) <= slip_tolerance * max(abs(sb), 1.0)
-                for sb in bpfi_sidebands
-                if sb > 0.0
-            )
-            if near_sb and other_score.snr_db < bpfi_score.snr_db - 6.0:
+            near_sb = any(abs(other_score.detected_order - sb) <= sb_tol for sb in dom_sidebands)
+            if near_sb and other_score.snr_db < dom_score.snr_db - 3.0:
                 effective_modes.remove(other)
 
     if len(effective_modes) == 0:
@@ -360,8 +438,8 @@ def diagnose_bearing(
     else:
         predicted_state = "combined"
 
-    mean_rpm = float(np.mean(speed.rpm))
-    rpm_range = (float(np.min(speed.rpm)), float(np.max(speed.rpm)))
+    mean_rpm = float(np.mean(speed_in.rpm))
+    rpm_range = (float(np.min(speed_in.rpm)), float(np.max(speed_in.rpm)))
 
     return FaultDiagnosisReport(
         predicted_state=predicted_state,

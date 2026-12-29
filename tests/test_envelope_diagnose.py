@@ -152,3 +152,36 @@ def test_m3_diagnose_bearing_tacholess_end_to_end() -> None:
     )
     assert report.predicted_state == "BPFO"
     assert report.mean_rpm == pytest.approx(1200.0, rel=0.05)
+
+
+def test_diagnose_bearing_max_freq_hz_rejects_out_of_band_emi_spikes() -> None:
+    """Verify max_freq_hz band-limiting rejects out-of-band EMI spikes on oversampled DAQs."""
+    case = generate_bearing_signal(
+        bearing=ER16K,
+        fault_state="BPFO",
+        duration_s=1.0,
+        fs=100_000.0,
+        speed_profile="linear_ramp",
+        rpm_start=900.0,
+        rpm_end=1500.0,
+        resonance_hz=8_000.0,
+        slip_jitter=0.008,
+        snr_db=-3.0,
+        seed=91,
+    )
+    # Inject isolated 45 kHz out-of-band EMI burst that would hijack an unrestricted Kurtogram
+    samples = case.signal.samples.copy()
+    t = case.signal.time_s
+    burst_env = np.exp(-0.5 * ((t - 0.5) / 0.0005) ** 2)
+    samples += 40.0 * burst_env * np.cos(2.0 * np.pi * 45_000.0 * t)
+    sig = type(case.signal)(samples=samples, fs=case.signal.fs, unit=case.signal.unit)
+
+    report = diagnose_bearing(
+        sig,
+        bearing=ER16K,
+        speed=case.speed,
+        max_freq_hz=20_000.0,
+        backend="auto",
+    )
+    assert report.predicted_state == "BPFO"
+    assert report.kurtogram_center < 20_000.0

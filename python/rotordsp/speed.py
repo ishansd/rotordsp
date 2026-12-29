@@ -8,7 +8,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.integrate import cumulative_trapezoid
 from scipy.interpolate import PchipInterpolator
-from scipy.signal import savgol_filter, stft
+from scipy.signal import decimate, oaconvolve, savgol_coeffs, savgol_filter, stft
 
 from rotordsp._backend import Backend, get_rust_module, resolve_backend
 from rotordsp.types import SpeedProfile, VibrationSignal
@@ -54,19 +54,24 @@ def _detect_rising_edges_schmitt(
 
     # General path for multi-sample transitions (e.g. sine or band-limited encoders)
     multi = np.flatnonzero(~adjacent)
-    for k in multi:
-        lo = int(low_indices[k])
-        hi = int(high_indices[k])
-        seg = sig[lo : hi + 1]
-        cross = np.flatnonzero((seg[:-1] < threshold) & (seg[1:] >= threshold))
-        j_local = int(cross[-1]) if cross.size > 0 else 0
-        j_abs = lo + j_local
-        y0_s = float(sig[j_abs])
-        y1_s = float(sig[j_abs + 1])
-        denom_s = y1_s - y0_s
-        frac_s = (threshold - y0_s) / denom_s if abs(denom_s) > 1e-30 else 0.5
-        frac_s = min(max(frac_s, 0.0), 1.0)
-        t_edges[k] = (j_abs + frac_s) / fs
+    if multi.size > 0:
+        all_cross = np.flatnonzero((sig[:-1] < threshold) & (sig[1:] >= threshold))
+        lo_m = low_indices[multi]
+        hi_m = high_indices[multi]
+        if all_cross.size > 0:
+            pos = np.searchsorted(all_cross, hi_m, side="left") - 1
+            safe_pos = np.maximum(pos, 0)
+            cand = all_cross[safe_pos]
+            valid = (pos >= 0) & (cand >= lo_m)
+            j_abs = np.where(valid, cand, lo_m)
+        else:
+            j_abs = lo_m
+        y0_m = sig[j_abs]
+        y1_m = sig[j_abs + 1]
+        denom_m = y1_m - y0_m
+        frac_m = np.where(np.abs(denom_m) > 1e-30, (threshold - y0_m) / denom_m, 0.5)
+        frac_m = np.clip(frac_m, 0.0, 1.0)
+        t_edges[multi] = (j_abs + frac_m) / fs
 
     return t_edges
 
@@ -186,7 +191,22 @@ def speed_from_encoder(
         max_odd = sig.size if sig.size % 2 == 1 else sig.size - 1
         win = min(max(win, 5), max_odd)
         if win >= 5:
-            rpm = np.asarray(savgol_filter(rpm, window_length=win, polyorder=2), dtype=np.float64)
+            if win > 255 and sig.size > win:
+                # Exact equivalence to savgol_filter(mode="interp") via O(N log win)
+                # overlap-add convolution on interior + boundary polynomial fits
+                half = win // 2
+                coeffs = np.asarray(savgol_coeffs(win, 2), dtype=np.float64)
+                smoothed = np.empty_like(rpm)
+                smoothed[half : sig.size - half] = oaconvolve(rpm, coeffs, mode="valid")
+                smoothed[:half] = savgol_filter(rpm[:win], window_length=win, polyorder=2)[:half]
+                smoothed[sig.size - half :] = savgol_filter(
+                    rpm[-win:], window_length=win, polyorder=2
+                )[-half:]
+                rpm = smoothed
+            else:
+                rpm = np.asarray(
+                    savgol_filter(rpm, window_length=win, polyorder=2), dtype=np.float64
+                )
             rpm = np.maximum(rpm, 0.0)
 
     return SpeedProfile(time_s=time_s, theta_rad=theta_rad, rpm=rpm, method="encoder")
@@ -299,29 +319,46 @@ def speed_tacholess(
             f"Upper tracked frequency ({f_hi:.2f} Hz) exceeds Nyquist ({0.5 * fs:.2f} Hz)."
         )
 
+    # Anti-aliased multi-stage decimation when the signal is heavily oversampled
+    # relative to the tracked shaft band (preserves >= 4x harmonics and guarantees df <= 0.5 Hz
+    # even for 200 kHz recordings while running up to 100x faster).
+    x_work = signal.samples - float(np.mean(signal.samples))
+    fs_work = fs
     if nperseg is None:
-        # Balance time-frequency resolution (~0.2 s window) while staying <= N // 4
-        target = round(0.20 * fs)
+        # Keep fs_work >= max(24 * f_hi, 1000 Hz) so 1x..4x harmonics remain well below Nyquist
+        target_fs = max(24.0 * f_hi, 1000.0)
+        while fs_work >= 2.0 * target_fs and x_work.size >= 512:
+            factor = min(10, int(fs_work // target_fs))
+            if factor < 2 or x_work.size // factor < 256:
+                break
+            x_work = np.ascontiguousarray(
+                decimate(x_work, factor, ftype="iir", zero_phase=True), dtype=np.float64
+            )
+            fs_work /= float(factor)
+
+    n_work = x_work.size
+    if nperseg is None:
+        # Balance time-frequency resolution (~0.25-0.4 s window) while staying <= n_work // 2
+        target = round(0.25 * fs_work)
         pow2 = 1 << max(6, round(math.log2(max(target, 64))))
-        eff_nperseg = min(max(pow2, 2048), 32_768)
-        if eff_nperseg > n // 2:
-            eff_nperseg = max(64, 1 << math.floor(math.log2(max(n // 2, 64))))
+        eff_nperseg = min(max(pow2, 256), 32_768)
+        if eff_nperseg > n_work // 2:
+            eff_nperseg = max(64, 1 << math.floor(math.log2(max(n_work // 2, 64))))
     else:
         if isinstance(nperseg, bool) or not isinstance(nperseg, int) or nperseg < 32:
             raise ValueError(f"nperseg must be an integer >= 32, got {nperseg!r}.")
-        eff_nperseg = min(nperseg, n)
+        eff_nperseg = min(nperseg, n_work)
 
-    # Zero-pad FFT (up to 8x nperseg, capped at 65536) for fine frequency grid
-    target_nfft = 1 << math.ceil(math.log2(max(fs / 0.5, float(eff_nperseg))))
+    # Zero-pad FFT to achieve df <= 0.5 Hz (up to 8x nperseg, capped at 65536)
+    target_nfft = 1 << math.ceil(math.log2(max(fs_work / 0.5, float(eff_nperseg))))
     nfft = min(max(eff_nperseg, target_nfft), min(eff_nperseg * 8, 65_536))
     noverlap = min(eff_nperseg - 1, round(overlap * eff_nperseg))
     hop = max(1, eff_nperseg - noverlap)
-    dt_hop = float(hop) / fs
+    dt_hop = float(hop) / fs_work
 
-    x = signal.samples - float(np.mean(signal.samples))
     freqs, times, zxx = stft(
-        x,
-        fs=fs,
+        x_work,
+        fs=fs_work,
         window="hann",
         nperseg=eff_nperseg,
         noverlap=noverlap,
@@ -341,10 +378,25 @@ def speed_tacholess(
         )
 
     f_band = np.ascontiguousarray(freqs[i_lo : i_hi + 1], dtype=np.float64)
-    mag_band = mag[i_lo : i_hi + 1, :]
-    log_mag = np.log(mag_band + 1e-12)
-    frame_med = np.median(log_mag, axis=0, keepdims=True)
-    s_norm = np.ascontiguousarray(log_mag - frame_med, dtype=np.float64)
+    # Normalize log-magnitude per frame over the relevant low-frequency region
+    i_norm_hi = min(freqs.size, max(i_hi + 1, math.ceil(3.5 * f_hi / df) + 2))
+    log_full = np.log(mag[:i_norm_hi, :] + 1e-12)
+    frame_med = np.median(log_full[i_lo : i_hi + 1, :], axis=0, keepdims=True)
+    s_norm_full = log_full - frame_med
+
+    # Multi-harmonic comb emission when tracking 1x fundamental: reinforces true 1x ridge
+    # using 2x and 3x harmonics, preventing 1x -> 2x harmonic jumps when 2x exceeds 1x.
+    s_norm = np.array(s_norm_full[i_lo : i_hi + 1, :], dtype=np.float64, copy=True)
+    if abs(harmonic_order - 1.0) < 1e-9:
+        band_indices = np.arange(i_lo, i_hi + 1, dtype=np.int64)
+        for mult, weight in ((2, 0.5), (3, 0.25)):
+            h_idx = band_indices * mult
+            valid = h_idx < i_norm_hi
+            if np.any(valid):
+                h_med = np.median(log_full[h_idx[valid], :], axis=0, keepdims=True)
+                s_h = np.maximum(log_full[h_idx[valid], :] - h_med, 0.0)
+                s_norm[valid, :] += weight * s_h
+    s_norm = np.ascontiguousarray(s_norm, dtype=np.float64)
 
     # Continuous-time invariant transition cost: lambda * dt_hop * ((df/dt_hop) / slew_ref)^2
     slew_ref = max(2.0 * (f_hi - f_lo), 20.0)

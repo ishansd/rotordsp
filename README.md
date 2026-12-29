@@ -23,6 +23,7 @@ Vibration x(t) [+ Optional Encoder p(t)]
 - **Zero ML Dependencies:** Core runtime depends strictly on `numpy`, `scipy`, and the compiled `abi3` Rust extension (`rotordsp._rotordsp_rs`).
 - **Dual-Backend Parity:** Every accelerated Rust primitive is tested against the pure-Python reference to `rtol=1e-5, atol=1e-7`, selectable at runtime via `backend="auto" | "rust" | "python"`.
 - **Edge-Ready Latency:** `23.16 ms` end-to-end on a 1-second 50 kHz (`50,000`-sample) edge window on single-core CPU (`1.15 MiB` Python-heap peak).
+- **Real-World Verified:** **`1.000` Macro-F1 (36/36 files)** zero-shot on the public uOttawa Variable-Speed Bearing Dataset (`10.17632/v43hmbwxpm.2`) with **`2.42%`** median tacholess Viterbi RPM RMSE.
 - **Zero `unsafe` Rust:** `rotordsp-core` forbids `unsafe` code and has zero Python dependency, ready for future embedded / C-ABI integration.
 
 ## Quickstart

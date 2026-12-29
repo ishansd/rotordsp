@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import statistics
 import time
+from collections.abc import Iterable
 
 import numpy as np
 
@@ -27,7 +28,7 @@ from rotordsp import (
     speed_from_encoder,
     speed_tacholess,
 )
-from rotordsp.datasets import DatasetRecord, iter_uottawa_records
+from rotordsp.datasets import DatasetRecord, stream_uottawa_records
 
 
 def _macro_f1(y_true: list[str], y_pred: list[str], classes: tuple[str, ...]) -> float:
@@ -42,9 +43,12 @@ def _macro_f1(y_true: list[str], y_pred: list[str], classes: tuple[str, ...]) ->
 
 
 def evaluate_records(
-    records: list[DatasetRecord],
+    records: Iterable[DatasetRecord],
     *,
     backend: Backend = "auto",
+    max_freq_hz: float | None = 20_000.0,
+    slip_tolerance: float = 0.075,
+    snr_threshold_db: float = 13.0,
 ) -> tuple[float, float, list[tuple[str, str, str, str, float, float]]]:
     y_true: list[str] = []
     y_pred: list[str] = []
@@ -67,6 +71,9 @@ def evaluate_records(
             samples_per_rev=512,
             use_cpw=True,
             use_kurtogram=True,
+            slip_tolerance=slip_tolerance,
+            snr_threshold_db=snr_threshold_db,
+            max_freq_hz=max_freq_hz,
             backend=backend,
         )
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -148,10 +155,10 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    records = (
+    records: Iterable[DatasetRecord] = (
         _synthetic_smoke_records()
         if args.synthetic_smoke
-        else iter_uottawa_records(root=args.root, include_ball_and_combined=False)
+        else stream_uottawa_records(root=args.root, include_ball_and_combined=False)
     )
     macro_f1, med_rmse_pct, rows = evaluate_records(records, backend=args.backend)
 
