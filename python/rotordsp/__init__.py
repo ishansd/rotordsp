@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from rotordsp._backend import Backend, has_rust_backend
+from rotordsp.diagnose import diagnose_bearing
+from rotordsp.envelope import squared_envelope_spectrum
 from rotordsp.kinematics import (
     BEARING_CATALOG,
     ER16K,
@@ -12,6 +14,8 @@ from rotordsp.kinematics import (
     bearing_fault_orders,
     gear_mesh_order,
 )
+from rotordsp.order import computed_order_tracking
+from rotordsp.speed import speed_from_encoder
 from rotordsp.types import (
     BearingGeometry,
     EnvelopeSpectrum,
@@ -23,6 +27,7 @@ from rotordsp.types import (
     VibrationSignal,
     VoldKalmanResult,
 )
+from rotordsp.whitening import cepstrum_prewhiten, tsa_residual
 
 __version__ = "0.1.0"
 
@@ -44,6 +49,12 @@ __all__ = [
     "VoldKalmanResult",
     "__version__",
     "bearing_fault_orders",
+    "cepstrum_prewhiten",
+    "computed_order_tracking",
+    "diagnose_bearing",
     "gear_mesh_order",
     "has_rust_backend",
+    "speed_from_encoder",
+    "squared_envelope_spectrum",
+    "tsa_residual",
 ]
