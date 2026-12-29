@@ -1,0 +1,13 @@
+[package]
+name = "rotordsp-core"
+description = "Pure Rust DSP core for variable-speed rotating machinery vibration diagnostics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

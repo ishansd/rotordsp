@@ -1,0 +1,19 @@
+[package]
+name = "rotordsp-py"
+description = "PyO3 bindings for rotordsp-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+name = "_rotordsp_rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.24", features = ["extension-module", "abi3-py310"] }
+rotordsp-core = { path = "../rotordsp-core" }
+
+[lints]
+workspace = true

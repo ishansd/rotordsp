@@ -1,0 +1,95 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "rotordsp"
+version = "0.1.0"
+description = "Physics-first variable-speed rotating machinery vibration diagnostics (Python + Rust)"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+authors = [{ name = "ishansd" }]
+keywords = [
+    "vibration",
+    "dsp",
+    "bearing-diagnostics",
+    "order-tracking",
+    "kurtogram",
+    "vold-kalman",
+    "predictive-maintenance",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Manufacturing",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Signal Processing",
+    "Typing :: Typed",
+]
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.11",
+]
+
+[project.optional-dependencies]
+viz = ["matplotlib>=3.7"]
+mat = ["h5py>=3.9"]
+dev = [
+    "maturin>=1.7,<2.0",
+    "mypy>=1.10",
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+[project.urls]
+Homepage = "https://github.com/ishansd/rotordsp"
+Repository = "https://github.com/ishansd/rotordsp"
+
+[tool.maturin]
+manifest-path = "crates/rotordsp-py/Cargo.toml"
+python-source = "python"
+module-name = "rotordsp._rotordsp_rs"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["python", "tests", "benchmarks"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B", "A", "C4", "SIM", "RUF"]
+ignore = ["N803", "N806"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["rotordsp", "tests"]
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+mypy_path = "python"
+warn_unreachable = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = [
+    "scipy.*",
+    "matplotlib.*",
+    "h5py.*",
+    "rotordsp._rotordsp_rs",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "python"]
+addopts = "-m 'not benchmark'"
+markers = [
+    "benchmark: real public dataset benchmarks (deselected by default)",
+]
